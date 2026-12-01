@@ -6,3 +6,6 @@ export const outputKey = (batchId: string, index: string | number) =>
 
 export const outputFileName = (fileName: string) =>
   fileName.replace(/\.heic$/i, ".jpg");
+
+export const thumbnailKey = (batchId: string, index: string | number) =>
+  `batches/${batchId}/thumbnails/${index}.png`;

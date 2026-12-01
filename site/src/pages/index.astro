@@ -3,23 +3,92 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>HEIC to JPG</title>
-    <style>
-      [data-status="converted"] { color: green; }
-      [data-status="failed"] { color: red; }
+    <title>HEIC to JPG on Inngest compute</title>
+    <style is:global>
+      :root { color-scheme: light dark; accent-color: #6d28d9; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+      body { max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
+      h1, h2, h3 { line-height: 1.2; }
+      button, input { font: inherit; }
+      button { padding: 0.4em 1em; }
+      section > div { overflow-x: auto; }
+      table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+      caption { text-align: left; font-weight: 600; padding-bottom: 0.4em; }
+      th, td { text-align: left; padding: 0.3em 0.6em; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); vertical-align: middle; }
+      td img { display: block; width: 3rem; height: 3rem; object-fit: cover; border-radius: 0.2rem; }
+      small { opacity: 0.75; }
+      dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2em 1em; font-variant-numeric: tabular-nums; }
+      dt { font-weight: 600; }
+      dd { margin: 0; }
+      details { margin: 1rem 0; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 0.4rem; padding: 0.5rem 0.8rem; }
+      summary { cursor: pointer; font-weight: 600; }
+      code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+      #log { max-height: 16rem; overflow: auto; font-size: 0.85rem; }
+      tr[data-status] > :first-child { border-left: 4px solid transparent; }
+      [data-status="converted"] > :first-child { border-color: seagreen; }
+      [data-status="failed"] > :first-child { border-color: crimson; }
+      [data-status="uploading"] > :first-child,
+      [data-status="converting"] > :first-child { border-color: goldenrod; }
+      [data-status="converting"] > :first-child { animation: pulse 1.2s ease-in-out infinite; }
+      @keyframes pulse { 50% { border-color: transparent; } }
+      #timeline td { position: relative; width: 100%; height: 1.6rem; padding: 0; }
+      [data-segment] { position: absolute; top: 0.3rem; bottom: 0.3rem; left: calc(var(--left) * 1%); width: max(2px, calc(var(--width) * 1%)); border-radius: 0.2rem; }
+      [data-segment="startup"] { background: repeating-linear-gradient(45deg, goldenrod 0 4px, transparent 4px 8px); }
+      [data-segment="convert"] { background: seagreen; }
+      @media (prefers-reduced-motion: reduce) { [data-status] > :first-child { animation: none; } }
     </style>
   </head>
   <body>
     <main>
-      <h1>HEIC to JPG</h1>
+      <h1>HEIC to JPG on Inngest compute</h1>
+      <p>Each file converts on an Inngest compute VM that handles one file at a time, so a batch fans out across parallel VMs. Results stream back over Realtime.</p>
       <form>
         <input type="file" name="files" accept=".heic" multiple required />
         <button type="submit" disabled>Convert</button>
       </form>
-      <h2>Files</h2>
-      <ol id="files"></ol>
-      <h2>Downloads</h2>
-      <ul id="downloads"></ul>
+
+      <section>
+        <div>
+          <table id="files">
+            <caption>Files</caption>
+            <thead>
+              <tr><th>#</th><th>Preview</th><th>File</th><th>Status</th><th>VM</th><th>Startup</th><th>Convert</th><th>Peak memory</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section hidden id="timeline-section">
+        <div>
+          <table id="timeline">
+            <caption>VM timeline: <span id="timeline-axis"></span> (hatched: startup before a cold start, solid: conversion)</caption>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section hidden id="summary-section">
+        <h2>Batch</h2>
+        <dl id="summary"></dl>
+        <p id="warm"></p>
+      </section>
+
+      <details>
+        <summary>How it works</summary>
+        <ol>
+          <li>The <strong>site</strong> on Cloudflare stores each file in R2 and sends one <a href="https://www.inngest.com/docs/durable-execution/guides-and-advanced/events-and-triggers/send-events">event</a>, <code>heic/batch.submitted</code>, per batch.</li>
+          <li>That event starts a <code>convert-batch</code> <a href="https://www.inngest.com/docs/durable-execution/durable-workflows">run</a> on the <strong>converter app</strong>. Inngest compute runs the app's Docker image on VMs that Inngest manages and calls the app inside the VM, so the app has no public URL.</li>
+          <li>The run <a href="https://www.inngest.com/docs/durable-execution/primitives/step-invoke">invokes</a> <code>convert-file</code> once per file, as <a href="https://www.inngest.com/docs/durable-execution/primitives/group-parallel">parallel steps</a>, and waits for every result. With <code>multiplex = 1</code> in <code>inngest.toml</code>, each <strong>VM</strong> converts one file at a time with libheif.</li>
+          <li>A VM's first conversion is a <strong>cold start</strong>. Idle VMs stop after 60 s (<code>idle = "60s"</code>), so a second batch soon after can reuse warm VMs.</li>
+          <li>The moment a file is done, its VM publishes a <a href="https://www.inngest.com/docs/realtime">Realtime</a> message to this <strong>session</strong>'s channel, and the page updates. When every file is done, <code>convert-batch</code> publishes the batch summary.</li>
+        </ol>
+      </details>
+
+      <details>
+        <summary>Realtime messages</summary>
+        <ol id="log" role="log" aria-live="off" aria-label="Realtime messages"></ol>
+      </details>
+
     </main>
 
     <script>
@@ -27,45 +96,230 @@
       import { sessionChannel } from "../lib/channels";
       import { outputFileName } from "../lib/r2-keys";
 
-      type Result =
-        | { index: number; fileName: string; outputDownloadUrl: string }
-        | { index: number; fileName: string; errorMessage: string };
+      type Converted = {
+        index: number;
+        fileName: string;
+        outputDownloadUrl: string;
+        thumbnailDownloadUrl?: string;
+        vmId: string;
+        isColdStart: boolean;
+        startedAtMs: number;
+        startupMs: number;
+        durationMs: number;
+        peakMemoryMb: number;
+        vcpuCount: number;
+        memoryMib: number;
+        kernel: string;
+        libheifVersion: string;
+      };
+      type Failed = { index: number; fileName: string; errorMessage: string };
+      type Result = Converted | Failed;
+      type BatchSummary = { batchStartedAtMs: number; batchFinishedAtMs: number; vmIdleMs: number; results: Result[] };
+      type BatchRun = { status: "pending" | "running" | "failed" } | { status: "completed"; summary: BatchSummary };
 
       const sessionId = crypto.randomUUID();
       const form = document.querySelector("form")!;
       const fileInput = form.querySelector("input")!;
       const convertButton = form.querySelector("button")!;
-      const fileList = document.querySelector("#files")!;
-      const downloadList = document.querySelector("#downloads")!;
-      let currentBatchId: string | undefined;
+      const fileRows = document.querySelector("#files tbody")!;
+      const timelineSection = document.querySelector<HTMLElement>("#timeline-section")!;
+      const timelineRows = document.querySelector("#timeline tbody")!;
+      const timelineAxis = document.querySelector("#timeline-axis")!;
+      const summarySection = document.querySelector<HTMLElement>("#summary-section")!;
+      const summaryList = document.querySelector("#summary")!;
+      const warmText = document.querySelector("#warm")!;
+      const log = document.querySelector("#log")!;
 
-      function setFileStatus(index: number, status: string, text: string) {
-        const item = fileList.children[index] as HTMLElement;
-        item.dataset.status = status;
-        item.textContent = text;
+      let currentBatchId: string | undefined;
+      let currentEventId: string | undefined;
+      let finishedBatchId: string | undefined;
+      let submittedAtMs = 0;
+      let fileNames: string[] = [];
+      let batchStartedAtMs: number | undefined;
+      let conversions = new Map<number, Converted>();
+      let vmNumbers = new Map<string, number>();
+      let warmTimer: ReturnType<typeof setInterval> | undefined;
+
+      const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+      const isConverted = (result: Result): result is Converted => "outputDownloadUrl" in result;
+      const vmLabel = (vmId: string) => {
+        if (!vmNumbers.has(vmId)) vmNumbers.set(vmId, vmNumbers.size + 1);
+        return `VM ${vmNumbers.get(vmId)}`;
+      };
+      const isOpen = (batchId: string | undefined): batchId is string =>
+        !!batchId && batchId === currentBatchId && batchId !== finishedBatchId;
+
+      function setRow(index: number, status: string, statusText: string, converted?: Converted) {
+        const row = fileRows.children[index] as HTMLTableRowElement;
+        row.dataset.status = status;
+        const [, preview, file, statusCell, vm, startup, convert, memory] = row.cells;
+        statusCell.textContent = statusText;
+        if (!converted) return;
+        preview.replaceChildren();
+        if (converted.thumbnailDownloadUrl) {
+          const image = Object.assign(document.createElement("img"), { src: converted.thumbnailDownloadUrl, alt: "", loading: "lazy" });
+          preview.appendChild(image);
+        }
+        const link = Object.assign(document.createElement("a"), {
+          href: converted.outputDownloadUrl,
+          textContent: outputFileName(converted.fileName),
+        });
+        file.replaceChildren(link);
+        vm.textContent = vmLabel(converted.vmId);
+        vm.title = converted.vmId;
+        startup.textContent = seconds(converted.startupMs);
+        convert.textContent = seconds(converted.durationMs);
+        memory.textContent = `${converted.peakMemoryMb} MB`;
+      }
+
+      function applyResult(result: Result) {
+        if (isConverted(result)) {
+          conversions.set(result.index, result);
+          setRow(result.index, "converted", `converted${result.isColdStart ? ", cold start" : ", warm"}`, result);
+        } else {
+          setRow(result.index, "failed", `failed: ${result.errorMessage}`);
+        }
+      }
+
+      function renderTimeline(batchFinishedAtMs?: number) {
+        if (batchStartedAtMs === undefined || conversions.size === 0) return;
+        const zero = batchStartedAtMs;
+        const ends = [...conversions.values()].map((c) => c.startedAtMs + c.durationMs - zero);
+        const axisMs = Math.max(1, batchFinishedAtMs ? batchFinishedAtMs - zero : 0, ...ends);
+        const percent = (ms: number) => String(Math.max(0, (ms / axisMs) * 100));
+        const byVm = Map.groupBy([...conversions.values()], (c) => c.vmId);
+
+        timelineAxis.textContent = `0 to ${seconds(axisMs)}`;
+        timelineRows.replaceChildren(
+          ...[...byVm].map(([vmId, files]) => {
+            const row = document.createElement("tr");
+            const header = document.createElement("th");
+            header.scope = "row";
+            header.title = vmId;
+            const [{ vcpuCount, memoryMib }] = files;
+            header.replaceChildren(vmLabel(vmId), document.createElement("br"), Object.assign(document.createElement("small"), {
+              textContent: `${vcpuCount} vCPU, ${memoryMib} MiB`,
+            }));
+            const track = document.createElement("td");
+            for (const c of files) {
+              const startMs = Math.max(0, c.startedAtMs - zero);
+              if (c.isColdStart) track.appendChild(segment("startup", 0, startMs, `File ${c.index + 1}: startup ${seconds(startMs)} (cold start)`));
+              track.appendChild(segment("convert", startMs, c.durationMs, `File ${c.index + 1}: converted in ${seconds(c.durationMs)}`));
+            }
+            row.replaceChildren(header, track);
+            return row;
+          }),
+        );
+        timelineSection.hidden = false;
+
+        function segment(kind: string, leftMs: number, widthMs: number, label: string) {
+          const span = document.createElement("span");
+          span.dataset.segment = kind;
+          span.setAttribute("role", "img");
+          span.setAttribute("aria-label", label);
+          span.title = label;
+          span.style.setProperty("--left", percent(leftMs));
+          span.style.setProperty("--width", percent(widthMs));
+          return span;
+        }
+      }
+
+      function renderSummary({ batchStartedAtMs, batchFinishedAtMs, results }: BatchSummary) {
+        const converted = results.filter(isConverted);
+        const wallMs = batchFinishedAtMs - batchStartedAtMs;
+        const workMs = converted.reduce((total, c) => total + c.durationMs, 0);
+        const [vm] = converted;
+        const rows: [string, string][] = [
+          ["Files", `${converted.length} converted, ${results.length - converted.length} failed`],
+          ["VMs used", String(new Set(converted.map((c) => c.vmId)).size)],
+          ["Wall clock", seconds(wallMs)],
+          ["Conversion time", `${seconds(workMs)} (sum across files, excluding startup)`],
+          ["Speedup from fan-out", converted.length ? `${(workMs / wallMs).toFixed(1)}×` : "n/a"],
+        ];
+        if (vm) rows.push(["VM", `Linux ${vm.kernel}, libheif ${vm.libheifVersion}`]);
+        summaryList.replaceChildren(
+          ...rows.flatMap(([term, value]) => [
+            Object.assign(document.createElement("dt"), { textContent: term }),
+            Object.assign(document.createElement("dd"), { textContent: value }),
+          ]),
+        );
+        summarySection.hidden = false;
+      }
+
+      function startWarmCountdown(vmIdleMs: number) {
+        clearInterval(warmTimer);
+        const endsAt = performance.now() + vmIdleMs;
+        const tick = () => {
+          const remainingMs = endsAt - performance.now();
+          if (remainingMs <= 0) {
+            clearInterval(warmTimer);
+            warmText.textContent = "The VMs have likely stopped, so the next batch will probably cold-start.";
+          } else {
+            warmText.textContent = `VMs stay warm for about ${Math.ceil(remainingMs / 1000)} s more. Convert again to see warm starts.`;
+          }
+        };
+        tick();
+        warmTimer = setInterval(tick, 1000);
+      }
+
+      function finishBatch(batchId: string, summary: BatchSummary) {
+        if (!isOpen(batchId)) return;
+        finishedBatchId = batchId;
+        batchStartedAtMs = summary.batchStartedAtMs;
+        summary.results.forEach(applyResult);
+        renderTimeline(summary.batchFinishedAtMs);
+        renderSummary(summary);
+        startWarmCountdown(summary.vmIdleMs);
+        convertButton.disabled = false;
+      }
+
+      function failBatch(batchId: string, reason: string) {
+        if (!isOpen(batchId)) return;
+        finishedBatchId = batchId;
+        fileNames.forEach((_, index) => {
+          const row = fileRows.children[index] as HTMLElement;
+          if (row.dataset.status === "converting") setRow(index, "failed", reason);
+        });
+        convertButton.disabled = false;
+      }
+
+      function logMessage(topic: string | undefined, data: unknown) {
+        const now = new Date();
+        const item = document.createElement("li");
+        const time = Object.assign(document.createElement("time"), { dateTime: now.toISOString(), textContent: now.toLocaleTimeString() });
+        const code = Object.assign(document.createElement("code"), { textContent: `${topic} ${JSON.stringify(data)}` });
+        item.replaceChildren(time, " ", code);
+        log.appendChild(item);
+        while (log.children.length > 200) log.firstElementChild!.remove();
       }
 
       function handleMessage(topic: string | undefined, data: any) {
+        logMessage(topic, data);
         if (data.batchId !== currentBatchId) return;
         if (topic === "fileConverted") {
-          const coldStart = data.isColdStart ? ", cold start" : "";
-          setFileStatus(data.index, "converted", `${data.fileName}: converted in ${data.durationMs} ms (VM ${data.vmId}${coldStart})`);
+          batchStartedAtMs = data.batchStartedAtMs;
+          applyResult(data);
+          renderTimeline();
         } else if (topic === "fileFailed") {
-          setFileStatus(data.index, "failed", `${data.fileName}: failed: ${data.errorMessage}`);
+          applyResult(data);
         } else if (topic === "batchFinished") {
-          for (const result of data.results as Result[]) {
-            const item = document.createElement("li");
-            if ("outputDownloadUrl" in result) {
-              const link = document.createElement("a");
-              link.href = result.outputDownloadUrl;
-              link.textContent = outputFileName(result.fileName);
-              item.appendChild(link);
-            } else {
-              item.textContent = `${result.fileName}: ${result.errorMessage}`;
-            }
-            downloadList.appendChild(item);
-          }
-          convertButton.disabled = false;
+          finishBatch(data.batchId, data);
+        }
+      }
+
+      async function checkBatchRun() {
+        const batchId = currentBatchId;
+        const eventId = currentEventId;
+        if (!isOpen(batchId) || !eventId) return;
+        try {
+          const response = await fetch(`/api/batch-run?eventId=${encodeURIComponent(eventId)}`);
+          if (!response.ok) return;
+          const run = (await response.json()) as BatchRun;
+          if (run.status === "completed") finishBatch(batchId, run.summary);
+          else if (run.status === "failed") failBatch(batchId, "failed: batch run failed");
+          else if (run.status === "pending" && Date.now() - submittedAtMs > 3 * 60_000) failBatch(batchId, "failed: batch run never started");
+        } catch (error) {
+          console.error(error);
         }
       }
 
@@ -80,6 +334,7 @@
               key,
             });
             if (!currentBatchId) convertButton.disabled = false;
+            checkBatchRun();
             const reader = stream.getReader();
             while (true) {
               const { done, value } = await reader.read();
@@ -98,10 +353,26 @@
         const files = [...fileInput.files!];
         const batchId = crypto.randomUUID();
         currentBatchId = batchId;
+        currentEventId = undefined;
+        finishedBatchId = undefined;
+        batchStartedAtMs = undefined;
+        fileNames = files.map((file) => file.name);
+        conversions = new Map();
+        vmNumbers = new Map();
+        clearInterval(warmTimer);
         convertButton.disabled = true;
-        downloadList.replaceChildren();
-        fileList.replaceChildren(...files.map(() => document.createElement("li")));
-        files.forEach((file, index) => setFileStatus(index, "uploading", `${file.name}: uploading`));
+        timelineSection.hidden = true;
+        summarySection.hidden = true;
+        fileRows.replaceChildren(
+          ...files.map((file, index) => {
+            const row = document.createElement("tr");
+            row.replaceChildren(...Array.from({ length: 8 }, () => document.createElement("td")));
+            row.cells[0].textContent = String(index + 1);
+            row.cells[2].textContent = file.name;
+            return row;
+          }),
+        );
+        files.forEach((_, index) => setRow(index, "uploading", "uploading"));
 
         let isUploaded: boolean;
         try {
@@ -113,13 +384,13 @@
           isUploaded = false;
         }
         if (!isUploaded) {
-          files.forEach((file, index) => setFileStatus(index, "failed", `${file.name}: batch upload failed`));
+          files.forEach((_, index) => setRow(index, "failed", "failed: batch upload failed"));
+          finishedBatchId = batchId;
           convertButton.disabled = false;
           return;
         }
 
-        files.forEach((file, index) => setFileStatus(index, "converting", `${file.name}: converting`));
-        let isSubmitted: boolean;
+        files.forEach((_, index) => setRow(index, "converting", "converting"));
         try {
           const convertResponse = await fetch("/api/convert", {
             method: "POST",
@@ -130,16 +401,20 @@
               files: files.map((file, index) => ({ index, fileName: file.name })),
             }),
           });
-          isSubmitted = convertResponse.ok;
+          if (!convertResponse.ok) throw new Error(`convert: ${convertResponse.status}`);
+          const { eventId } = (await convertResponse.json()) as { eventId: string };
+          if (currentBatchId === batchId) {
+            currentEventId = eventId;
+            submittedAtMs = Date.now();
+          }
         } catch {
-          isSubmitted = false;
-        }
-        if (!isSubmitted) {
-          files.forEach((file, index) => setFileStatus(index, "failed", `${file.name}: batch submit failed`));
+          files.forEach((_, index) => setRow(index, "failed", "failed: batch submit failed"));
+          finishedBatchId = batchId;
           convertButton.disabled = false;
         }
       });
 
+      setInterval(checkBatchRun, 30_000);
       listen();
     </script>
   </body>

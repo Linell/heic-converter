@@ -6,10 +6,10 @@ Converts HEIC files to JPG on Inngest compute.
 
 The converter app in [`converter/`](converter) runs on Inngest compute.
 
-- [`Dockerfile`](converter/Dockerfile): Node 22 on Debian trixie, plus libheif's `heif-dec` from `apt`.
+- [`Dockerfile`](converter/Dockerfile): Node 22 on Debian trixie, plus libheif's `heif-dec` and `heif-thumbnailer`, and GNU `time`, from `apt`.
 - [`inngest.toml`](converter/inngest.toml): `multiplex = 1` gives each conversion its own VM. VMs stop after 60s idle.
-- [`convert-batch`](converter/functions/convert-batch.js): invokes `convert-file` once per file in parallel, publishes each result over Realtime, then publishes the full list.
-- [`convert-file`](converter/functions/convert-file.js): downloads the HEIC, converts it with `heif-dec`, uploads the JPG, and returns a per-VM ID, the duration and whether it was a cold start.
+- [`convert-batch`](converter/functions/convert-batch.js): invokes `convert-file` once per file in parallel, publishes each failure over Realtime, then publishes the batch summary.
+- [`convert-file`](converter/functions/convert-file.js): downloads the HEIC, converts it with `heif-dec`, uploads the JPG and a PNG thumbnail, publishes the result over Realtime straight from the VM, and returns timing (startup, conversion), the decoder's peak memory, whether it was a cold start and facts about its VM.
 
 Deploy it with:
 
@@ -20,7 +20,7 @@ npx inngest-cli@latest deploy
 
 ## Site
 
-[`site/`](site) is an Astro app on Cloudflare Workers. It stores files in R2, sends the `heic/batch.submitted` event and mints Realtime tokens. It does no conversion.
+[`site/`](site) is an Astro app on Cloudflare Workers. It stores files in R2, sends the `heic/batch.submitted` event, mints Realtime tokens and reads the batch run's status as a backstop for lost Realtime messages. It does no conversion. The page shows a per-VM timeline, a batch summary and the raw Realtime messages.
 
 To deploy it, create an R2 bucket named `heic-converter`, then run:
 

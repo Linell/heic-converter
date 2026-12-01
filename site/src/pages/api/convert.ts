@@ -17,12 +17,14 @@ export const POST: APIRoute = async ({ request, url }) => {
     inputDownloadUrl: `${url.origin}/api/input/${batchId}/${index}`,
     outputUploadUrl: `${url.origin}/api/output/${batchId}/${index}`,
     outputDownloadUrl: `${url.origin}/api/output/${batchId}/${index}?outputFileName=${encodeURIComponent(outputFileName(fileName))}`,
+    thumbnailUploadUrl: `${url.origin}/api/thumbnail/${batchId}/${index}`,
+    thumbnailDownloadUrl: `${url.origin}/api/thumbnail/${batchId}/${index}`,
   }));
 
-  await inngest.send({
+  const { ids } = await inngest.send({
     id: batchId,
     name: "heic/batch.submitted",
     data: { sessionId, batchId, files: filesWithUrls },
   });
-  return new Response(null, { status: 202 });
+  return Response.json({ eventId: ids[0] }, { status: 202 });
 };
