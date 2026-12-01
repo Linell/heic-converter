@@ -7,7 +7,7 @@ Show what Inngest compute does well: running a native toolchain in a VM that Inn
 A user drops in many HEIC files and gets JPGs back. Each file shows up as soon as it's converted.
 
 - **Site** (Astro on Cloudflare Workers): serves the page, stores uploads in R2, sends one Inngest event per batch, and mints Realtime subscription tokens.
-- **Converter app** (Inngest app on compute): `convert-batch` invokes `convert-file` once per file. Each conversion runs on its own VM in parallel (fan-out). The batch then collects every result (converge).
+- **Converter app** (Inngest app on compute): `convert-batch` invokes `convert-file` once per file. Conversions run in parallel across VMs, one at a time per VM (fan-out); a VM can take several files in turn. The batch then collects every result (converge).
 - **Realtime:** the converter app publishes each file's result as it finishes, and a final batch summary. The page subscribes to one channel per page load.
 
 ## Out of scope
@@ -120,7 +120,7 @@ site/                 Astro on Cloudflare Workers
 
 **Image:** `node:22-trixie-slim` with `libheif-examples`, `libheif-plugin-libde265`, `heif-thumbnailer` and `time`, installed with pnpm. Use trixie, not bookworm: bookworm's libheif is too old (see Research).
 
-**`inngest.toml`:** `multiplex = 1` gives each conversion its own VM, which is what makes the fan-out visible. Keep `idle` between 1s and 15m.
+**`inngest.toml`:** `multiplex = 1` makes each VM handle one conversion at a time, which is what makes the fan-out visible. VMs are reused within a batch (a 5-file test ran on 2 VMs). Keep `idle` between 1s and 15m.
 
 **Conversion:** `heif-dec` only, no sharp.
 1. Run `heif-info <input>` and find the line `image: WxH (id=N), primary`. Throw `NonRetriableError` if it's missing or the image is over 100 MP.
