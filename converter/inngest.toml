@@ -1,0 +1,4 @@
+[apps.heic-converter]
+serve = { port = 8080, path = "/api/inngest" }
+serve_config = { multiplex = 1, idle = "60s" }
+spec = { cpu = 1, memory = 1024 }  # raise on a paid plan

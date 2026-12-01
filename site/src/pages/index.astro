@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HEIC to JPG</title>
+    <style>
+      [data-status="converted"] { color: green; }
+      [data-status="failed"] { color: red; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>HEIC to JPG</h1>
+      <form>
+        <input type="file" name="files" accept=".heic" multiple required />
+        <button type="submit" disabled>Convert</button>
+      </form>
+      <h2>Files</h2>
+      <ol id="files"></ol>
+      <h2>Downloads</h2>
+      <ul id="downloads"></ul>
+    </main>
+
+    <script>
+      import { subscribe } from "inngest/realtime";
+      import { sessionChannel } from "../lib/channels";
+      import { outputFileName } from "../lib/r2-keys";
+
+      type Result =
+        | { index: number; fileName: string; outputDownloadUrl: string }
+        | { index: number; fileName: string; errorMessage: string };
+
+      const sessionId = crypto.randomUUID();
+      const form = document.querySelector("form")!;
+      const fileInput = form.querySelector("input")!;
+      const convertButton = form.querySelector("button")!;
+      const fileList = document.querySelector("#files")!;
+      const downloadList = document.querySelector("#downloads")!;
+      let currentBatchId: string | undefined;
+
+      function setFileStatus(index: number, status: string, text: string) {
+        const item = fileList.children[index] as HTMLElement;
+        item.dataset.status = status;
+        item.textContent = text;
+      }
+
+      function handleMessage(topic: string | undefined, data: any) {
+        if (data.batchId !== currentBatchId) return;
+        if (topic === "fileConverted") {
+          const coldStart = data.isColdStart ? ", cold start" : "";
+          setFileStatus(data.index, "converted", `${data.fileName}: converted in ${data.durationMs} ms (VM ${data.vmId}${coldStart})`);
+        } else if (topic === "fileFailed") {
+          setFileStatus(data.index, "failed", `${data.fileName}: failed: ${data.errorMessage}`);
+        } else if (topic === "batchFinished") {
+          for (const result of data.results as Result[]) {
+            const item = document.createElement("li");
+            if ("outputDownloadUrl" in result) {
+              const link = document.createElement("a");
+              link.href = result.outputDownloadUrl;
+              link.textContent = outputFileName(result.fileName);
+              item.appendChild(link);
+            } else {
+              item.textContent = `${result.fileName}: ${result.errorMessage}`;
+            }
+            downloadList.appendChild(item);
+          }
+          convertButton.disabled = false;
+        }
+      }
+
+      async function listen() {
+        while (true) {
+          try {
+            const response = await fetch(`/api/subscription-token?sessionId=${sessionId}`);
+            const { key } = (await response.json()) as { key: string };
+            const stream = await subscribe({
+              channel: sessionChannel({ sessionId }),
+              topics: ["fileConverted", "fileFailed", "batchFinished"],
+              key,
+            });
+            if (!currentBatchId) convertButton.disabled = false;
+            const reader = stream.getReader();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              handleMessage(value.topic, value.data);
+            }
+          } catch (error) {
+            console.error(error);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const files = [...fileInput.files!];
+        const batchId = crypto.randomUUID();
+        currentBatchId = batchId;
+        convertButton.disabled = true;
+        downloadList.replaceChildren();
+        fileList.replaceChildren(...files.map(() => document.createElement("li")));
+        files.forEach((file, index) => setFileStatus(index, "uploading", `${file.name}: uploading`));
+
+        let isUploaded: boolean;
+        try {
+          const uploads = await Promise.all(
+            files.map((file, index) => fetch(`/api/input/${batchId}/${index}`, { method: "PUT", body: file })),
+          );
+          isUploaded = uploads.every((upload) => upload.ok);
+        } catch {
+          isUploaded = false;
+        }
+        if (!isUploaded) {
+          files.forEach((file, index) => setFileStatus(index, "failed", `${file.name}: batch upload failed`));
+          convertButton.disabled = false;
+          return;
+        }
+
+        files.forEach((file, index) => setFileStatus(index, "converting", `${file.name}: converting`));
+        let isSubmitted: boolean;
+        try {
+          const convertResponse = await fetch("/api/convert", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              sessionId,
+              batchId,
+              files: files.map((file, index) => ({ index, fileName: file.name })),
+            }),
+          });
+          isSubmitted = convertResponse.ok;
+        } catch {
+          isSubmitted = false;
+        }
+        if (!isSubmitted) {
+          files.forEach((file, index) => setFileStatus(index, "failed", `${file.name}: batch submit failed`));
+          convertButton.disabled = false;
+        }
+      });
+
+      listen();
+    </script>
+  </body>
+</html>
