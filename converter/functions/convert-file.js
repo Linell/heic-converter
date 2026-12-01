@@ -11,9 +11,9 @@ import { sessionChannel } from "../channels.js";
 const run = promisify(execFile);
 const maxPixels = 100e6;
 const thumbnailSize = 320;
-const vmId = crypto.randomUUID();
+// Made on the first request, not at module load, so VMs started from a shared snapshot don't share an ID.
+let vmId;
 const vmFacts = readVmFacts();
-let isVmWarm = false;
 
 export const convertFile = inngest.createFunction(
   {
@@ -23,16 +23,14 @@ export const convertFile = inngest.createFunction(
   },
   async ({ event, step }) => {
     const {
-      sessionId, batchId, index, fileName, batchStartedAtMs,
+      sessionId, batchId, index, fileName,
       inputDownloadUrl, outputUploadUrl, outputDownloadUrl, thumbnailUploadUrl, thumbnailDownloadUrl,
     } = event.data;
 
     // One step, so /tmp files never cross a step boundary.
     return step.run("convert", async () => {
-      const isColdStart = !isVmWarm;
-      isVmWarm = true;
+      vmId ??= crypto.randomUUID({ disableEntropyCache: true });
       const startedAtMs = Date.now();
-      const startupMs = Math.max(0, startedAtMs - batchStartedAtMs);
       const dir = await mkdtemp(join(os.tmpdir(), "heic-"));
       try {
         const inputPath = join(dir, "in.heic");
@@ -46,14 +44,11 @@ export const convertFile = inngest.createFunction(
           outputDownloadUrl,
           ...(hasThumbnail && { thumbnailDownloadUrl }),
           vmId,
-          isColdStart,
-          startedAtMs,
-          startupMs,
           durationMs: Date.now() - startedAtMs,
           peakMemoryMb,
           ...vmFacts,
         };
-        await publishFileConverted(sessionId, { batchId, batchStartedAtMs, ...result });
+        await publishFileConverted(sessionId, { batchId, ...result });
         return result;
       } finally {
         await rm(dir, { recursive: true, force: true });

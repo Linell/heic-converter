@@ -27,13 +27,11 @@ Use exactly these terms in code, comments and the UI.
 - **input / output:** the HEIC in R2 / the JPG in R2.
 - **result:** the report for one file: either `outputDownloadUrl` (plus timing and VM facts) or `errorMessage`. A result is not the output file.
 - **thumbnail:** a small PNG preview of the output, made on the VM and stored in R2.
-- **startup:** time from the batch starting to a file's conversion starting: queue wait plus, on a cold start, VM boot.
-- **warm window:** how long a VM stays up after its last conversion (`idle` in `inngest.toml`).
+- **time on VM:** `durationMs`, measured on the file's VM: download, decode, upload, thumbnail. Both ends use the same clock.
 - **site:** the Astro app on Cloudflare. Never call it "worker".
 - **converter app:** the Inngest app on compute.
 - **VM:** the compute VM the converter app runs on.
 - **run:** an Inngest function run, and nothing else.
-- **cold start:** the first conversion a VM's process handles after it boots.
 
 ## Conventions
 
@@ -48,7 +46,7 @@ Use exactly these terms in code, comments and the UI.
 ## Compute facts that shape the design
 
 - Inngest calls the app at `127.0.0.1:8080/api/inngest` inside the VM. There's no public ingress, and outbound traffic is allowed.
-- The VM stops when idle. Cold starts take about 3s; warm runs about 0.3s.
+- The VM stops when idle.
 - **Free plan:** 1 vCPU / 1024 MiB. Setting `spec` above the plan's limit fails the deploy.
 - **Env vars:** compute injects `INNGEST_SIGNING_KEY` and `INNGEST_ENV`. Don't set these yourself. The converter app needs no other secrets.
 - **Disk:** `/tmp` disappears with the VM. Never pass `/tmp` paths between steps.
@@ -90,33 +88,30 @@ site/                 Astro on Cloudflare Workers
 
    It then sends the event `heic/batch.submitted` with `id: batchId`, so a resend is deduped, and returns `{ eventId }` (`ids[0]` from `inngest.send`). The run lookup needs this ID; `batchId` is only the event's idempotency key.
 4. **`convert-batch`:**
-   - Step `mark-batch-started` returns `batchStartedAtMs`, the zero point for timing.
    - Run `Promise.all` over the files: `step.invoke("convert-file-${index}", { function: convertFile, data })`.
    - If the invoke rejects, publish `fileFailed` and return the result with `errorMessage`, so one bad file doesn't fail the batch. A converted result comes back from the invoke as is.
-   - Step `mark-batch-finished` returns `batchFinishedAtMs`.
    - Finally, publish `batchFinished` and return the same summary (without `batchId`).
    - Take timestamps only inside `step.run`. Anything computed in the function body or a `.then` changes on replay.
 5. **`convert-file`** (triggered only by invoke):
    - Step `convert`: download the input to `/tmp`, convert it, upload the output with `Content-Type: image/jpeg`, make and upload the thumbnail with `Content-Type: image/png`, publish `fileConverted`, and return the converted result.
-   - `startupMs` is `startedAtMs - batchStartedAtMs`, clamped at 0.
    - It publishes `fileConverted` from inside the step with `inngest.realtime.publish()` (not a step), so the page hears about the file as soon as the VM is done rather than after the result travels back to `convert-batch`. The publish is best effort: errors are logged, never thrown, so a failed publish never redoes the conversion. `batchFinished` and `/api/batch-run` carry the result too.
 6. **Page:**
-   - One Files table row per file. `fileConverted` fills in the thumbnail, download link, VM, startup, conversion time and peak memory; `fileFailed` shows the error.
-   - The VM timeline (one row per VM, hatched startup and solid conversion bars) redraws on each `fileConverted`.
-   - On `batchFinished` it redraws every row from `results`, shows the summary (files, VMs used, wall clock, conversion time, speedup = conversion time / wall clock, kernel and libheif version) and starts the warm-window countdown from `vmIdleMs`.
+   - One Files table row per file. `fileConverted` fills in the thumbnail, download link, VM, time on VM and decoder peak memory; `fileFailed` shows the error.
+   - On `batchFinished` it redraws every row from `results`, shows the summary (files, VMs used, time on VMs summed across files, and the VM's vCPUs, memory, kernel and libheif version).
    - After every resubscribe and every 30s while a batch is open, it calls `GET /api/batch-run?eventId=`. `completed` is handled like `batchFinished`, using the run output. `failed` marks the remaining entries failed. `pending` more than 3 minutes after submit marks them failed (no run was created). A batch finishes only once.
    - A Realtime messages log shows every message received (capped at 200). A short "How it works" sits below.
    - It ignores messages whose `batchId` doesn't match the current batch.
+   - Show only figures measured on one VM's clock. Don't show startup, cold starts, warm reuse, a timeline or wall clock: each needs clocks on different VMs or mixes in orchestration time. To bring boot timing back, measure it on the VM itself (`/proc/uptime`, `process.uptime()`).
 
 ## Payloads
 
 - **`POST /api/convert` response:** `{ eventId }`
 - **Event `heic/batch.submitted`:** `{ sessionId, batchId, files: [{ index, fileName, inputDownloadUrl, outputUploadUrl, outputDownloadUrl, thumbnailUploadUrl, thumbnailDownloadUrl }] }`
-- **`convert-file` data:** `{ sessionId, batchId, index, fileName, batchStartedAtMs, inputDownloadUrl, outputUploadUrl, outputDownloadUrl, thumbnailUploadUrl, thumbnailDownloadUrl }`.
-- **Converted result:** `{ index, fileName, outputDownloadUrl, thumbnailDownloadUrl?, vmId, isColdStart, startedAtMs, startupMs, durationMs, peakMemoryMb, vcpuCount, memoryMib, kernel, libheifVersion }`. `thumbnailDownloadUrl` is present only if the thumbnail was made.
-- **`fileConverted`:** `{ batchId, batchStartedAtMs, ...converted result }`
+- **`convert-file` data:** `{ sessionId, batchId, index, fileName, inputDownloadUrl, outputUploadUrl, outputDownloadUrl, thumbnailUploadUrl, thumbnailDownloadUrl }`.
+- **Converted result:** `{ index, fileName, outputDownloadUrl, thumbnailDownloadUrl?, vmId, durationMs, peakMemoryMb, vcpuCount, memoryMib, kernel, libheifVersion }`. `thumbnailDownloadUrl` is present only if the thumbnail was made.
+- **`fileConverted`:** `{ batchId, ...converted result }`
 - **`fileFailed`:** `{ batchId, index, fileName, errorMessage }`
-- **`batchFinished`:** `{ batchId, batchStartedAtMs, batchFinishedAtMs, vmIdleMs, results: [converted result | { index, fileName, errorMessage }] }`. `convert-batch` returns the same object without `batchId`.
+- **`batchFinished`:** `{ batchId, results: [converted result | { index, fileName, errorMessage }] }`. `convert-batch` returns the same object without `batchId`.
 - **`GET /api/batch-run` response:** `{ status: "pending" | "running" | "failed" }` or `{ status: "completed", summary }`, where `summary` is `convert-batch`'s return value.
 
 `index` is 0-based; the UI shows `index + 1`.
@@ -146,11 +141,9 @@ libheif applies rotation, resets EXIF Orientation to 1 and keeps ICC profiles.
 **Function config:**
 - `convert-batch`: `timeouts: { start: "2m" }`, so a run fails visibly instead of waiting forever when compute has no capacity.
 - `convert-file`: `timeouts: { start: "15m" }`, so files queued behind `compute_concurrency` in a large batch don't fail.
-- **`vmId`:** `crypto.randomUUID()`, created once at module load.
-- **`isColdStart`:** keep `let isVmWarm = false` at module level. Set `isColdStart = !isVmWarm`, then `isVmWarm = true`.
-- **`vmIdleMs`:** a constant (60 000) in `convert-batch.js`. It must match `idle` in `inngest.toml`, which isn't in the image.
+- **`vmId`:** `crypto.randomUUID({ disableEntropyCache: true })`, created on the VM's first `convert` step, not at module load, so VMs started from a shared snapshot can't share an ID.
 
-**Realtime:** `convert-file` publishes `fileConverted` (not durable, see Flow 5). `convert-batch` publishes `fileFailed` and `batchFinished` with steps `publish-file-failed-${index}` and `publish-batch-finished`. Its other steps are `mark-batch-started` and `mark-batch-finished`. Publishing uses the injected `INNGEST_SIGNING_KEY`.
+**Realtime:** `convert-file` publishes `fileConverted` (not durable, see Flow 5). `convert-batch` publishes `fileFailed` and `batchFinished` with steps `publish-file-failed-${index}` and `publish-batch-finished`. Publishing uses the injected `INNGEST_SIGNING_KEY`.
 
 ## Site
 
@@ -159,16 +152,12 @@ libheif applies rotation, resets EXIF Orientation to 1 and keeps ICC profiles.
 - **Lifecycle rule:** delete `batches/` objects after 1 day.
 - **Subscription tokens** last about 1 minute. The page fetches a new one whenever it resubscribes.
 - **`/api/batch-run`** reads `GET {apiBaseUrl}v1/events/{eventId}/runs` with `Authorization: Bearer <INNGEST_SIGNING_KEY>`. It maps `Completed` to `completed`, `Failed`/`Cancelled` to `failed`, no run to `pending` and anything else to `running`.
-- **UI:** plain semantic HTML and a few dozen lines of global CSS, no styling framework or chart library. The timeline is a `<table>` with bars positioned by CSS custom properties.
+- **UI:** plain semantic HTML and a few dozen lines of global CSS, no styling framework or chart library.
 
 ## Known issues
 
 - Realtime messages sent while the page resubscribes (about 1s) are lost. `batchFinished` and `/api/batch-run` both carry full results, so the page recovers within 30s or right after the resubscribe.
-- `startupMs` crosses clocks (the batch VM's minus the file VM's) and is clamped at 0. Timeline bars inherit any skew.
-- A warm file's `startupMs` includes waiting for its VM's previous file, so the timeline draws startup only for cold starts.
-- On a retry of the `convert` step on the same VM, `isColdStart` reads warm.
 - If the `convert` step's result fails to save after `fileConverted` was published, the retry converts and publishes again. The page applies the same row twice, which is harmless.
-- The warm-window countdown is approximate: it starts when the page receives `batchFinished`, but each VM's window starts at its own last conversion.
 - `vcpuCount` and `memoryMib` are untested on compute VMs (in Docker, `os` reports the host; the cgroup files report the limit).
 - `/api/batch-run` is untested against the dev server; its v1 path may differ there.
 - Anyone who knows an `eventId` can read that batch's results from `/api/batch-run` (abuse protection is out of scope).
@@ -176,8 +165,7 @@ libheif applies rotation, resets EXIF Orientation to 1 and keeps ICC profiles.
 ## Testing
 
 - **One file:** the entry turns green, and the JPG opens with correct rotation and colour. Use an iPhone 12 MP photo and a 48 MP 10-bit HDR photo.
-- **Ten files:** several different `vmId`s appear, the first file on each VM shows `isColdStart`, and `batchFinished` lists all ten. The timeline has one row per VM, cold bars have a hatched startup segment, and the summary matches the table.
-- **Warm window:** convert again within 60s: files show warm with short startup. After the countdown ends, they cold-start again.
+- **Ten files:** several different `vmId`s appear and `batchFinished` lists all ten. The summary matches the table.
 - **Run backstop:** stop the converter app and convert: after about 2 minutes every entry shows failed and Convert is enabled again.
 - **Mixed batch** (a corrupt `.heic` plus valid files): the corrupt file gets `fileFailed` without retries, the rest convert, and `batchFinished` includes both.
 - **Multi-image HEIC** (a burst or an edited photo): only the primary image is returned.

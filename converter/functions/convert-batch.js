@@ -2,8 +2,6 @@ import { inngest } from "../client.js";
 import { sessionChannel } from "../channels.js";
 import { convertFile } from "./convert-file.js";
 
-const vmIdleMs = 60_000; // matches `idle` in inngest.toml
-
 export const convertBatch = inngest.createFunction(
   {
     id: "convert-batch",
@@ -13,14 +11,13 @@ export const convertBatch = inngest.createFunction(
   async ({ event, step }) => {
     const { sessionId, batchId, files } = event.data;
     const channel = sessionChannel({ sessionId });
-    const batchStartedAtMs = await step.run("mark-batch-started", () => Date.now());
 
     const results = await Promise.all(
       files.map(({ index, fileName, ...urls }) =>
         step
           .invoke(`convert-file-${index}`, {
             function: convertFile,
-            data: { sessionId, batchId, index, fileName, batchStartedAtMs, ...urls },
+            data: { sessionId, batchId, index, fileName, ...urls },
           })
           .catch(async (error) => {
             const errorMessage = error.message;
@@ -35,8 +32,7 @@ export const convertBatch = inngest.createFunction(
       ),
     );
 
-    const batchFinishedAtMs = await step.run("mark-batch-finished", () => Date.now());
-    const summary = { batchStartedAtMs, batchFinishedAtMs, vmIdleMs, results };
+    const summary = { results };
     await step.realtime.publish("publish-batch-finished", channel.batchFinished, { batchId, ...summary });
     return summary;
   },
