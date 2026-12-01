@@ -5,48 +5,141 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>HEIC to JPG on Inngest compute</title>
     <style is:global>
-      :root { color-scheme: light dark; accent-color: #6d28d9; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-      body { max-width: 52rem; margin: 2rem auto; padding: 0 1rem; }
-      h1, h2, h3 { line-height: 1.2; }
-      button, input { font: inherit; }
-      button { padding: 0.4em 1em; }
+      :root {
+        --yellow: #F7DA10; --salmon: #F65C4F; --green: #0BDD48; --ink: #020202; --paper: #ffffff;
+        --bg: var(--paper); --fg: var(--ink); --soft: color-mix(in srgb, var(--fg) 6%, var(--bg));
+        --line: color-mix(in srgb, var(--fg) 18%, transparent); --focus: var(--ink);
+        --mono: ui-monospace, "SF Mono", Menlo, monospace;
+        --ease: cubic-bezier(0.65, 0, 0.35, 1);
+        color-scheme: light dark; accent-color: var(--green);
+        font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root { --bg: var(--ink); --fg: var(--paper); --soft: #141414; --focus: var(--yellow); }
+      }
+      body { max-width: 56rem; margin: 0 auto; padding: 3rem 1rem 4rem; background: var(--bg); color: var(--fg); }
+      :focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+      a { color: inherit; text-decoration-color: var(--salmon); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+      a:hover { text-decoration-color: currentColor; }
+      h1, h2 { font-weight: 900; letter-spacing: -0.03em; line-height: 0.9; margin: 0 0 1rem; }
+      h1 { font-size: clamp(2.6rem, 8vw, 4.75rem); max-width: 14ch; }
+      h2 { font-size: clamp(1.8rem, 5vw, 2.6rem); }
+      .lede { font-size: 1.15rem; max-width: 36rem; margin: 0 0 1rem; }
+      code, caption, th, dt, button, .chip, .status, summary, #log { font-family: var(--mono); }
+      code { font-size: 0.9em; }
+      small { opacity: 0.7; }
+      section { margin-top: 2.5rem; }
       section > div { overflow-x: auto; }
+
+      /* Poster card: thin top/left edge, heavy right/bottom edge. */
+      .card { border: 1.5px solid var(--fg); border-right-width: 7px; border-bottom-width: 7px; border-radius: 20px; padding: 1.5rem; background: var(--bg); }
+
+      .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0; margin: 0 0 2rem; list-style: none; }
+      .chip { display: inline-block; padding: 0.15em 0.8em; border: 1.5px solid var(--fg); border-radius: 999px; font-size: 0.8rem; text-decoration: none; transition: background 0.15s, color 0.15s; }
+      .chip:hover { background: var(--fg); color: var(--bg); }
+
+      form.card { display: grid; justify-items: center; gap: 0.4rem; padding: 3rem 1.5rem; text-align: center; transition: background 0.15s, outline-color 0.15s; outline: 3px dashed transparent; outline-offset: -16px; }
+      .drop-title { margin: 0; font-weight: 800; font-size: 1.35rem; letter-spacing: -0.01em; }
+      .drop-hint { margin: 0; font: 0.8rem var(--mono); opacity: 0.7; }
+      .drop-hint[data-ready] { opacity: 1; font-weight: 600; }
+      .actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; margin-top: 1.25rem; }
+      form[data-dragging] { background: color-mix(in srgb, var(--yellow) 35%, var(--bg)); outline-color: var(--fg); }
+      .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+      /* Buttons share the poster edge: thin top/left, heavier right/bottom, pressed on click. */
+      .button {
+        display: inline-flex; align-items: center; justify-content: center;
+        font: 700 0.78rem/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase;
+        min-height: 46px; padding: 0 1.5rem; border: 2px solid var(--fg); border-right-width: 4px; border-bottom-width: 4px; border-radius: 999px;
+        background: var(--bg); color: var(--fg); cursor: pointer; user-select: none;
+        transition: background 0.15s, color 0.15s, translate 0.08s, border-width 0.08s;
+      }
+      .button.primary { background: var(--yellow); color: var(--ink); }
+      .button:hover:not(:disabled) { background: var(--fg); color: var(--bg); }
+      .button:active:not(:disabled) { translate: 2px 2px; border-right-width: 2px; border-bottom-width: 2px; margin: 0 2px 2px 0; }
+      .button:disabled { background: transparent; color: color-mix(in srgb, var(--fg) 40%, transparent); border-color: var(--line); cursor: not-allowed; }
+      input[type="file"]:focus-visible + .button { outline: 3px solid var(--focus); outline-offset: 3px; }
+
       table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-      caption { text-align: left; font-weight: 600; padding-bottom: 0.4em; }
-      th, td { text-align: left; padding: 0.3em 0.6em; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); vertical-align: middle; }
-      td img { display: block; width: 3rem; height: 3rem; object-fit: cover; border-radius: 0.2rem; }
-      small { opacity: 0.75; }
-      dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2em 1em; font-variant-numeric: tabular-nums; }
-      dt { font-weight: 600; }
-      dd { margin: 0; }
-      details { margin: 1rem 0; border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 0.4rem; padding: 0.5rem 0.8rem; }
-      summary { cursor: pointer; font-weight: 600; }
-      code { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
-      #log { max-height: 16rem; overflow: auto; font-size: 0.85rem; }
-      tr[data-status] > :first-child { border-left: 4px solid transparent; }
-      [data-status="converted"] > :first-child { border-color: seagreen; }
-      [data-status="failed"] > :first-child { border-color: crimson; }
-      [data-status="uploading"] > :first-child,
-      [data-status="converting"] > :first-child { border-color: goldenrod; }
-      [data-status="converting"] > :first-child { animation: pulse 1.2s ease-in-out infinite; }
-      @keyframes pulse { 50% { border-color: transparent; } }
-      #timeline td { position: relative; width: 100%; height: 1.6rem; padding: 0; }
-      [data-segment] { position: absolute; top: 0.3rem; bottom: 0.3rem; left: calc(var(--left) * 1%); width: max(2px, calc(var(--width) * 1%)); border-radius: 0.2rem; }
-      [data-segment="startup"] { background: repeating-linear-gradient(45deg, goldenrod 0 4px, transparent 4px 8px); }
-      [data-segment="convert"] { background: seagreen; }
-      @media (prefers-reduced-motion: reduce) { [data-status] > :first-child { animation: none; } }
+      caption { text-align: left; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.12em; padding-bottom: 0.75rem; }
+      th { font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.7; }
+      th, td { text-align: left; padding: 0.5em 0.6em; border-bottom: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+      td:nth-child(3) { white-space: normal; }
+
+      /* Status pill: yellow in progress, green done, salmon failed. */
+      .status { display: inline-block; padding: 0.1em 0.7em; border: 1.5px solid var(--ink); border-radius: 999px; font-size: 0.75rem; color: var(--ink); background: var(--soft); }
+      [data-status="uploading"] .status, [data-status="converting"] .status { background: var(--yellow); }
+      [data-status="converted"] .status { background: var(--green); }
+      [data-status="failed"] .status { background: var(--salmon); }
+      [data-status="converting"] .status {
+        background: repeating-linear-gradient(-45deg, var(--yellow) 0 6px, color-mix(in srgb, var(--yellow) 60%, white) 6px 12px) 0 0 / 17px 17px;
+        animation: stripes 0.8s linear infinite;
+      }
+      @keyframes stripes { to { background-position: 17px 0; } }
+      .detail { display: block; font-size: 0.75rem; opacity: 0.7; margin-top: 0.2em; white-space: normal; }
+
+      /* Preview window: a locker shutter that rolls up when the thumbnail arrives. */
+      .window { position: relative; width: 3.5rem; height: 3.5rem; overflow: hidden; border: 1.5px solid var(--fg); border-right-width: 3px; border-bottom-width: 3px; border-radius: 10px; background: var(--soft); }
+      .window img { display: block; width: 100%; height: 100%; object-fit: cover; }
+      .shutter {
+        position: absolute; inset: 0; transition: transform 0.6s var(--ease);
+        background: repeating-linear-gradient(to bottom, var(--yellow) 0 5px, color-mix(in srgb, var(--yellow) 80%, var(--ink)) 5px 6px);
+      }
+      .shutter::after { content: ""; position: absolute; left: 50%; bottom: 5px; width: 1.4rem; height: 0.3rem; translate: -50% 0; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--paper); }
+      [data-status="converting"] .shutter { animation: rattle 3.2s ease-in-out infinite; }
+      @keyframes rattle { 0%, 86%, 100% { transform: none; } 90% { transform: translateY(-3px); } 95% { transform: translateY(-1px); } }
+      [data-status="failed"] .shutter { background: repeating-linear-gradient(to bottom, var(--salmon) 0 5px, color-mix(in srgb, var(--salmon) 80%, var(--ink)) 5px 6px); }
+      .window[data-open] .shutter { transform: translateY(-101%); animation: none; }
+
+      #timeline th { padding-right: 1rem; opacity: 1; font-size: 0.75rem; }
+      #timeline td { position: relative; width: 100%; height: 2.4rem; padding: 0; }
+      #timeline td::before { content: ""; position: absolute; inset: 0.55rem 0; border-radius: 6px; background: var(--soft); }
+      [data-segment] { position: absolute; top: 0.55rem; bottom: 0.55rem; left: calc(var(--left) * 1%); width: max(3px, calc(var(--width) * 1%)); border: 1.5px solid var(--ink); border-radius: 6px; box-sizing: border-box; transform-origin: left; animation: grow 0.5s var(--ease) both; }
+      [data-segment="startup"] { background: repeating-linear-gradient(45deg, var(--yellow) 0 4px, var(--ink) 4px 6px); }
+      [data-segment="convert"] { background: var(--green); }
+      @keyframes grow { from { transform: scaleX(0); } }
+      .legend { display: inline-block; width: 1.4em; height: 0.8em; vertical-align: -0.05em; border: 1.5px solid var(--ink); border-radius: 3px; margin: 0 0.3em 0 0.8em; }
+
+      #summary-section.card { padding: 2rem; }
+      dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.5em 1.5em; margin: 0; font-variant-numeric: tabular-nums; }
+      dt { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.7; align-self: center; }
+      dd { margin: 0; font-weight: 600; }
+      #warm { margin: 1.5rem 0 0; font-size: 0.95rem; }
+      #warm[data-warm]::before { content: ""; display: inline-block; width: 0.6em; height: 0.6em; margin-right: 0.6em; border: 1.5px solid var(--ink); border-radius: 50%; background: var(--green); animation: glow 1.4s ease-in-out infinite alternate; }
+      @keyframes glow { from { opacity: 0.35; } }
+
+      details { margin: 1rem 0; border: 1.5px solid var(--fg); border-radius: 14px; padding: 0.9rem 1.2rem; }
+      summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; }
+      details ol { margin-bottom: 0; }
+      details li + li { margin-top: 0.5em; }
+      #log { max-height: 16rem; overflow: auto; font-size: 0.8rem; }
+      #log time { opacity: 0.6; }
+
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation: none !important; transition: none !important; }
+      }
     </style>
   </head>
   <body>
     <main>
       <h1>HEIC to JPG on Inngest compute</h1>
-      <p>Each file converts on an Inngest compute VM that handles one file at a time, so a batch fans out across parallel VMs. Results stream back over Realtime.</p>
-      <form>
-        <input type="file" name="files" accept=".heic" multiple required />
-        <button type="submit" disabled>Convert</button>
+      <p class="lede">Each file converts on an Inngest compute VM that handles one file at a time, so a batch fans out across parallel VMs. Results stream back over Realtime.</p>
+      <ul class="chips" aria-label="Inngest features used">
+        <li><a class="chip" href="https://www.inngest.com/docs/durable-execution/guides-and-advanced/events-and-triggers/send-events">Events</a></li>
+        <li><a class="chip" href="https://www.inngest.com/docs/durable-execution/primitives/step-invoke">Invoke</a></li>
+        <li><a class="chip" href="https://www.inngest.com/docs/realtime">Realtime</a></li>
+      </ul>
+      <form class="card">
+        <p class="drop-title">Drop .heic photos here</p>
+        <p class="drop-hint" id="picked" aria-live="polite">or choose them from your device</p>
+        <div class="actions">
+          <input class="visually-hidden" type="file" id="photos" name="files" accept=".heic,.heif" multiple />
+          <label class="button" for="photos">Choose files</label>
+          <button class="button primary" type="submit" disabled>Convert to JPG</button>
+        </div>
       </form>
 
-      <section>
+      <section hidden id="files-section">
         <div>
           <table id="files">
             <caption>Files</caption>
@@ -61,13 +154,13 @@
       <section hidden id="timeline-section">
         <div>
           <table id="timeline">
-            <caption>VM timeline: <span id="timeline-axis"></span> (hatched: startup before a cold start, solid: conversion)</caption>
+            <caption>VM timeline · <span id="timeline-axis"></span> <span class="legend" style="background: repeating-linear-gradient(45deg, var(--yellow) 0 4px, var(--ink) 4px 6px)"></span>startup before a cold start <span class="legend" style="background: var(--green)"></span>conversion</caption>
             <tbody></tbody>
           </table>
         </div>
       </section>
 
-      <section hidden id="summary-section">
+      <section hidden id="summary-section" class="card">
         <h2>Batch</h2>
         <dl id="summary"></dl>
         <p id="warm"></p>
@@ -121,13 +214,16 @@
       const form = document.querySelector("form")!;
       const fileInput = form.querySelector("input")!;
       const convertButton = form.querySelector("button")!;
+      const picked = document.querySelector<HTMLElement>("#picked")!;
+      const pickedHint = picked.textContent!;
+      const filesSection = document.querySelector<HTMLElement>("#files-section")!;
       const fileRows = document.querySelector("#files tbody")!;
       const timelineSection = document.querySelector<HTMLElement>("#timeline-section")!;
       const timelineRows = document.querySelector("#timeline tbody")!;
       const timelineAxis = document.querySelector("#timeline-axis")!;
       const summarySection = document.querySelector<HTMLElement>("#summary-section")!;
       const summaryList = document.querySelector("#summary")!;
-      const warmText = document.querySelector("#warm")!;
+      const warmText = document.querySelector<HTMLElement>("#warm")!;
       const log = document.querySelector("#log")!;
 
       let currentBatchId: string | undefined;
@@ -139,6 +235,7 @@
       let conversions = new Map<number, Converted>();
       let vmNumbers = new Map<string, number>();
       let warmTimer: ReturnType<typeof setInterval> | undefined;
+      let isConnected = false;
 
       const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
       const isConverted = (result: Result): result is Converted => "outputDownloadUrl" in result;
@@ -148,17 +245,29 @@
       };
       const isOpen = (batchId: string | undefined): batchId is string =>
         !!batchId && batchId === currentBatchId && batchId !== finishedBatchId;
+      const updateConvertButton = () => {
+        convertButton.disabled = !isConnected || isOpen(currentBatchId) || !fileInput.files?.length;
+      };
+      function showPicked(message?: string) {
+        const count = fileInput.files?.length ?? 0;
+        if (message) picked.textContent = message;
+        else picked.textContent = count ? `${count} ${count === 1 ? "photo" : "photos"} ready` : pickedHint;
+        picked.toggleAttribute("data-ready", !message && count > 0);
+        updateConvertButton();
+      }
 
-      function setRow(index: number, status: string, statusText: string, converted?: Converted) {
+      function setRow(index: number, status: string, detail?: string, converted?: Converted) {
         const row = fileRows.children[index] as HTMLTableRowElement;
         row.dataset.status = status;
         const [, preview, file, statusCell, vm, startup, convert, memory] = row.cells;
-        statusCell.textContent = statusText;
+        statusCell.replaceChildren(Object.assign(document.createElement("span"), { className: "status", textContent: status }));
+        if (detail) statusCell.appendChild(Object.assign(document.createElement("span"), { className: "detail", textContent: detail }));
         if (!converted) return;
-        preview.replaceChildren();
-        if (converted.thumbnailDownloadUrl) {
-          const image = Object.assign(document.createElement("img"), { src: converted.thumbnailDownloadUrl, alt: "", loading: "lazy" });
-          preview.appendChild(image);
+        const frame = preview.querySelector<HTMLElement>(".window")!;
+        if (converted.thumbnailDownloadUrl && !frame.querySelector("img")) {
+          const image = Object.assign(document.createElement("img"), { src: converted.thumbnailDownloadUrl, alt: "" });
+          image.addEventListener("load", () => (frame.dataset.open = ""), { once: true });
+          frame.insertBefore(image, frame.firstChild);
         }
         const link = Object.assign(document.createElement("a"), {
           href: converted.outputDownloadUrl,
@@ -175,9 +284,9 @@
       function applyResult(result: Result) {
         if (isConverted(result)) {
           conversions.set(result.index, result);
-          setRow(result.index, "converted", `converted${result.isColdStart ? ", cold start" : ", warm"}`, result);
+          setRow(result.index, "converted", result.isColdStart ? "cold start" : "warm", result);
         } else {
-          setRow(result.index, "failed", `failed: ${result.errorMessage}`);
+          setRow(result.index, "failed", result.errorMessage);
         }
       }
 
@@ -253,8 +362,10 @@
           const remainingMs = endsAt - performance.now();
           if (remainingMs <= 0) {
             clearInterval(warmTimer);
+            delete warmText.dataset.warm;
             warmText.textContent = "The VMs have likely stopped, so the next batch will probably cold-start.";
           } else {
+            warmText.dataset.warm = "";
             warmText.textContent = `VMs stay warm for about ${Math.ceil(remainingMs / 1000)} s more. Convert again to see warm starts.`;
           }
         };
@@ -270,7 +381,7 @@
         renderTimeline(summary.batchFinishedAtMs);
         renderSummary(summary);
         startWarmCountdown(summary.vmIdleMs);
-        convertButton.disabled = false;
+        updateConvertButton();
       }
 
       function failBatch(batchId: string, reason: string) {
@@ -280,7 +391,7 @@
           const row = fileRows.children[index] as HTMLElement;
           if (row.dataset.status === "converting") setRow(index, "failed", reason);
         });
-        convertButton.disabled = false;
+        updateConvertButton();
       }
 
       function logMessage(topic: string | undefined, data: unknown) {
@@ -316,8 +427,8 @@
           if (!response.ok) return;
           const run = (await response.json()) as BatchRun;
           if (run.status === "completed") finishBatch(batchId, run.summary);
-          else if (run.status === "failed") failBatch(batchId, "failed: batch run failed");
-          else if (run.status === "pending" && Date.now() - submittedAtMs > 3 * 60_000) failBatch(batchId, "failed: batch run never started");
+          else if (run.status === "failed") failBatch(batchId, "batch run failed");
+          else if (run.status === "pending" && Date.now() - submittedAtMs > 3 * 60_000) failBatch(batchId, "batch run never started");
         } catch (error) {
           console.error(error);
         }
@@ -333,7 +444,8 @@
               topics: ["fileConverted", "fileFailed", "batchFinished"],
               key,
             });
-            if (!currentBatchId) convertButton.disabled = false;
+            isConnected = true;
+            updateConvertButton();
             checkBatchRun();
             const reader = stream.getReader();
             while (true) {
@@ -344,6 +456,8 @@
           } catch (error) {
             console.error(error);
           }
+          isConnected = false;
+          updateConvertButton();
           await new Promise((resolve) => setTimeout(resolve, 1000));
         }
       }
@@ -363,16 +477,20 @@
         convertButton.disabled = true;
         timelineSection.hidden = true;
         summarySection.hidden = true;
+        filesSection.hidden = false;
         fileRows.replaceChildren(
           ...files.map((file, index) => {
             const row = document.createElement("tr");
             row.replaceChildren(...Array.from({ length: 8 }, () => document.createElement("td")));
             row.cells[0].textContent = String(index + 1);
+            const frame = Object.assign(document.createElement("div"), { className: "window" });
+            frame.appendChild(Object.assign(document.createElement("div"), { className: "shutter" }));
+            row.cells[1].appendChild(frame);
             row.cells[2].textContent = file.name;
             return row;
           }),
         );
-        files.forEach((_, index) => setRow(index, "uploading", "uploading"));
+        files.forEach((_, index) => setRow(index, "uploading"));
 
         let isUploaded: boolean;
         try {
@@ -384,13 +502,13 @@
           isUploaded = false;
         }
         if (!isUploaded) {
-          files.forEach((_, index) => setRow(index, "failed", "failed: batch upload failed"));
+          files.forEach((_, index) => setRow(index, "failed", "batch upload failed"));
           finishedBatchId = batchId;
-          convertButton.disabled = false;
+          updateConvertButton();
           return;
         }
 
-        files.forEach((_, index) => setRow(index, "converting", "converting"));
+        files.forEach((_, index) => setRow(index, "converting"));
         try {
           const convertResponse = await fetch("/api/convert", {
             method: "POST",
@@ -408,11 +526,33 @@
             submittedAtMs = Date.now();
           }
         } catch {
-          files.forEach((_, index) => setRow(index, "failed", "failed: batch submit failed"));
+          files.forEach((_, index) => setRow(index, "failed", "batch submit failed"));
           finishedBatchId = batchId;
-          convertButton.disabled = false;
+          updateConvertButton();
         }
       });
+
+      const isHeic = (file: File) => /\.(heic|heif)$/i.test(file.name);
+      form.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        form.dataset.dragging = "";
+      });
+      form.addEventListener("dragleave", (event) => {
+        if (!form.contains(event.relatedTarget as Node)) delete form.dataset.dragging;
+      });
+      form.addEventListener("drop", (event) => {
+        event.preventDefault();
+        delete form.dataset.dragging;
+        const dropped = new DataTransfer();
+        for (const file of event.dataTransfer?.files ?? []) if (isHeic(file)) dropped.items.add(file);
+        if (dropped.files.length) {
+          fileInput.files = dropped.files;
+          showPicked();
+        } else {
+          showPicked("No .heic or .heif files in that drop");
+        }
+      });
+      fileInput.addEventListener("change", () => showPicked());
 
       setInterval(checkBatchRun, 30_000);
       listen();
