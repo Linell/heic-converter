@@ -2,6 +2,8 @@
 
 Converts HEIC files to JPG on Inngest compute.
 
+Source: [Tangled](https://tangled.org/linell.tngl.sh/heic-converter) · [GitHub](https://github.com/Linell/heic-converter)
+
 ## Compute
 
 The converter app in [`converter/`](converter) runs on Inngest compute.
