@@ -132,6 +132,8 @@ Every decoder runs as `/usr/bin/time -f %M -o <file> timeout -s KILL <seconds> <
 
 **VM facts** (read once at module load): `vcpuCount` and `memoryMib` from `/sys/fs/cgroup/cpu.max` and `memory.max`, falling back to `os`; `kernel` from `os.release()`; `libheifVersion` from the first line of `heif-dec --version`.
 
+On compute (verified 2026-12-01, `spec = { cpu = 1, memory = 1024 }`), the cgroup files read `max`, so the `os` fallback reports 1 vCPU and 985 MiB: the memory the guest OS sees, a little under the spec.
+
 libheif applies rotation, resets EXIF Orientation to 1 and keeps ICC profiles.
 
 **Errors:**
@@ -158,7 +160,6 @@ libheif applies rotation, resets EXIF Orientation to 1 and keeps ICC profiles.
 
 - Realtime messages sent while the page resubscribes (about 1s) are lost. `batchFinished` and `/api/batch-run` both carry full results, so the page recovers within 30s or right after the resubscribe.
 - If the `convert` step's result fails to save after `fileConverted` was published, the retry converts and publishes again. The page applies the same row twice, which is harmless.
-- `vcpuCount` and `memoryMib` are untested on compute VMs (in Docker, `os` reports the host; the cgroup files report the limit).
 - `/api/batch-run` is untested against the dev server; its v1 path may differ there.
 - Anyone who knows an `eventId` can read that batch's results from `/api/batch-run` (abuse protection is out of scope).
 
